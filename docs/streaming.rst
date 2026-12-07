@@ -255,6 +255,30 @@ Pass ``None`` to wait indefinitely. Note that the websockets keepalive does not
 cover this case: a connection which is alive but simply not answering keeps
 replying to pings, so without a timeout such a request would wait forever.
 
+While a request is waiting for its acknowledgement, NG can receive quotes,
+chart updates, or account activity that the message loop still needs to
+deliver. The client buffers up to 1,000 pending frames and an estimated
+32 MiB of decoded frame data. Both limits accept positive integers:
+
+.. code-block:: python
+
+  stream_client = StreamClient(
+      client, max_pending_messages=1000,
+      max_pending_message_bytes=32 * 1024 * 1024)
+
+The byte limit estimates Python object sizes for the buffered decoded data.
+Opaque objects from custom decoders contribute their shallow size. The
+budget covers this buffer separately from the websocket's own queue,
+handler tasks, and total process memory. :meth:`~schwab.streaming.StreamClient.handle_message`
+drains buffered frames in arrival order and frees their share of the budget.
+
+A matching acknowledgement can still complete a request when the buffer
+is full. If another pending frame would exceed either limit, the request
+raises :class:`~schwab.streaming.StreamBufferOverflowError` and NG closes
+that connection and clears its backlog. To resume, log in and resubscribe.
+If you depend on account activity, reconcile orders and fills through REST
+because events from the interrupted session may be missing.
+
 Calls to :meth:`~schwab.streaming.StreamClient.login` on the same client are
 serialized. A later login cleanly replaces the earlier connection after that
 login finishes, rather than letting two connection attempts overwrite or leak
@@ -587,6 +611,7 @@ Streaming exceptions
 The exceptions a stream raises, and the ones it hands to
 :meth:`~schwab.streaming.StreamClient.add_error_handler` instead.
 :class:`~schwab.streaming.ResponseTimeoutError`,
+:class:`~schwab.streaming.StreamBufferOverflowError`,
 :class:`~schwab.streaming.StreamConnectionReplacedError`,
 :class:`~schwab.streaming.UnexpectedResponse`, and
 :class:`~schwab.streaming.UnexpectedResponseCode` are raised by a request ---
@@ -601,6 +626,7 @@ reported, so an ``except`` clause for it never runs. Every one inherits
 :class:`~schwab.utils.SchwabError`.
 
 .. autoexception:: schwab.streaming.ResponseTimeoutError
+.. autoexception:: schwab.streaming.StreamBufferOverflowError
 .. autoexception:: schwab.streaming.StreamConnectionReplacedError
 .. autoexception:: schwab.streaming.UnexpectedResponse
 .. autoexception:: schwab.streaming.UnexpectedResponseCode

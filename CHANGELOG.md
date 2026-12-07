@@ -33,6 +33,15 @@ was measured, and every number, is unchanged.
 
 ## Unreleased
 
+### Bound streaming read-ahead
+
+`StreamClient` limits frames buffered while waiting for a request response
+to 1,000 frames and an estimated 32 MiB of decoded data. Both limits are
+configurable. A matching acknowledgement can complete a request at capacity.
+An additional frame that exceeds either limit raises
+`StreamBufferOverflowError` and closes the connection. Log in and resubscribe
+to resume.
+
 ### Direct routing, OAuth examples, and 23/5 equity data
 
 Document the December 2026 live routing preview results and retain the existing
