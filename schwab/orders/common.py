@@ -235,8 +235,8 @@ class ComplexOrderStrategyType(Enum):
 
 class Destination(Enum):
     '''
-    Destinations for when you want to request a specific destination for your
-    order.
+    Schema values for ``requestedDestination``. Live Trader API previews
+    rejected every tested venue on December 6, 2026.
     '''
 
     INET = 'INET'
