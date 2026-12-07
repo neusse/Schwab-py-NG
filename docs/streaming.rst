@@ -31,7 +31,7 @@ run this outside regular trading hours you may not see anything):
   client = easy_client(
           api_key='YOUR_API_KEY',
           app_secret='YOUR_APP_SECRET',
-          callback_url='https://127.0.0.1',
+          callback_url='https://127.0.0.1:8182',
           token_path='/path/to/token.json')
   stream_client = StreamClient(client)
 
@@ -163,6 +163,16 @@ quotes, forex quotes, and futures chart bars
 <https://github.com/tylerebowers/Schwabdev/blob/main/docs/pages-raw/stream.md>`__.
 Availability can still depend on Schwab entitlements, the instrument, and
 whether its market is active.
+
+.. _overnight_equity_streaming:
+
+During the December 6, 2026 23/5 launch, Schwab's ``LEVELONE_EQUITIES`` and
+``CHART_EQUITY`` samples started with older snapshots and showed no fresh
+overnight equity data. A futures feed on the same connection continued to
+update. A connected socket or an acknowledged subscription can therefore
+coexist with stale equity data. Use :ref:`overnight_equity_data` for the REST
+quote fields that updated in the sample. See the
+`upstream live observations <https://github.com/alexgolec/schwab-py/pull/338>`__.
 
 .. important::
 

@@ -276,6 +276,8 @@ these methods to do so.
   interface would have placed under the same label. Venue-observed in live
   trading.
 
+.. _overnight_order_sessions:
+
 .. warning::
 
   **Schwab's public Trader API does not currently accept the** ``EXTO``
@@ -292,6 +294,10 @@ these methods to do so.
   therefore does not expose ``Session.EXTO`` for order construction. Use
   ``Session.SEAMLESS`` for supported pre-market, normal-market, and
   after-market participation; it does not include the overnight session.
+  During the December 6, 2026 exchange launch, upstream live previews still
+  rejected both ``EXTO`` and ``OVERNIGHT``. See the
+  `launch-night results <https://github.com/alexgolec/schwab-py/pull/338>`__
+  and :ref:`overnight_equity_data` for observed quote coverage.
 
   There is deliberately no automatic ``EXTO`` to ``SEAMLESS`` fallback. Such
   a fallback would silently change a requested 24-hour order into a shorter
@@ -589,9 +595,12 @@ Either kind of leg takes a ``quantity_type``, sent as the leg's
 Requested Destination
 +++++++++++++++++++++
 
-By default, Schwab routes an order to whichever venue offers the best price.
-To ask for a particular one, set ``requestedDestination``. Whether the order
-actually executes there remains Schwab's decision.
+Leave the destination fields unset to use Schwab's default routing. Schwab's
+order schema defines ``requestedDestination`` as a venue selector, and NG's
+builder can serialize it. In December 6, 2026 live previews, Schwab returned
+HTTP 400 for every published venue value tested, on both limit and market
+orders. The probes did not establish whether particular account entitlements
+would change that result. The setters remain available for compatibility.
 
 .. autoclass:: schwab.orders.common::Destination
   :members:
@@ -599,9 +608,11 @@ actually executes there remains Schwab's decision.
 .. automethod:: schwab.orders.generic.OrderBuilder.set_requested_destination
 .. automethod:: schwab.orders.generic.OrderBuilder.clear_requested_destination
 
-``destinationLinkName`` is a different field and is **not** how you choose a
-venue, despite the similar name. Schwab's schema types it as a free string and
-:class:`~schwab.orders.common.Destination` does not apply to it.
+``destinationLinkName`` is a free-form string in the schema. An arbitrary
+value passed the same previews and was absent from the response. Preview
+acceptance for this field provides no evidence of routing to a specific venue.
+See the `live routing probe results
+<https://github.com/alexgolec/schwab-py/issues/335>`__.
 
 .. automethod:: schwab.orders.generic.OrderBuilder.set_destination_link_name
 .. automethod:: schwab.orders.generic.OrderBuilder.clear_destination_link_name

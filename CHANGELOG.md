@@ -33,6 +33,14 @@ was measured, and every number, is unchanged.
 
 ## Unreleased
 
+### Direct routing, OAuth examples, and 23/5 equity data
+
+Document the December 2026 live routing preview results and retain the existing
+destination setters. The OAuth examples use the recommended loopback callback
+port `8182`. The guides record launch-night coverage for REST equity quotes,
+market hours, price history, streaming, and order previews, and explain the
+CLI date window for overnight reconciliation.
+
 ### Price-linked trailing-stop-limit contract
 
 The four fixed-price equity trailing-stop-limit templates now emit the

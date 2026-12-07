@@ -52,6 +52,12 @@ Date-aware commands accept ``--today``, ``--days``, or inclusive
 Candle requests default to the last five days so an interactive command does
 not unexpectedly print decades of daily or weekly history.
 
+``--today`` starts at midnight in the machine's local time zone. A Sunday
+evening overnight trade can have Monday's exchange trade date and still fall
+outside Monday's local window. Order queries filter by order entry time. Use
+an explicit date range spanning both dates when reconciling overnight
+activity. See :ref:`overnight_equity_data`.
+
 When the seven-day refresh token has fully expired, ``schwab-fetch-new-token``
 uses :func:`~schwab.auth.easy_client` to start a complete browser OAuth
 authorization and replaces the file at ``SCHWAB_TOKEN_PATH``. It also exists as

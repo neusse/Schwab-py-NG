@@ -165,18 +165,15 @@ it to `12.12`. Programs that require tick-size rounding must perform it
 explicitly before building the order. Construct `Decimal` values from strings,
 not binary floats.
 
-### Venue routing uses `set_requested_destination()`
+### Destination fields are retained for compatibility
 
 `set_destination_link_name()` now follows Schwab's schema and accepts the free
-string field named `destinationLinkName`. It is not the venue selector.
-Programs intending to route an order to a venue must use:
-
-```python
-builder.set_requested_destination(Destination.NYSE)
-```
-
-This is a semantic migration rather than just a rename: the old call could
-complete without selecting the venue the caller intended.
+string field named `destinationLinkName`. An arbitrary value passed a live
+preview without being echoed. `set_requested_destination()` serializes the
+schema's venue selector, `requestedDestination`. Every published venue value
+tested in the December 6, 2026 live previews returned HTTP 400. Leave both
+fields unset for Schwab's default routing. The setters, clear methods, and
+`Destination` enum remain available. [Live routing probes](https://github.com/alexgolec/schwab-py/issues/335)
 
 ### `extract_order_id()` raises instead of returning `None`
 

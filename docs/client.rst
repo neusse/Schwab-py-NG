@@ -28,7 +28,7 @@ this will likely cause issues with the underlying OAuth2 session management**
   c = easy_client(
           api_key='APIKEY',
           app_secret='APP_SECRET',
-          callback_url='https://127.0.0.1',
+          callback_url='https://127.0.0.1:8182',
           token_path='/tmp/token.json')
 
   resp = c.get_price_history_every_day('AAPL')
@@ -348,6 +348,11 @@ Price History
 Schwab provides price history for equities and ETFs. It does not provide price
 history for options, futures, or any other instruments.
 
+During the December 6, 2026 launch, Schwab returned traditional extended-hours
+minute bars but no overnight bars, even with
+``need_extended_hours_data=True``. See :ref:`overnight_equity_data` for the
+observed coverage.
+
 In the raw API, fetching price history is somewhat complicated: the API offers a
 single endpoint :meth:`Client.get_price_history` that accepts a complex variety
 of inputs, but fails to document them in any meaningful way.
@@ -465,6 +470,36 @@ Current Quotes
   :undoc-members:
 .. automethod:: schwab.client.Client.get_quote
 .. automethod:: schwab.client.Client.get_quotes
+
+.. _overnight_equity_data:
+
+---------------------
+Overnight equity data
+---------------------
+
+Participating U.S. equity exchanges began 23/5 trading on December 6, 2026.
+The standard week runs from Sunday at 9 p.m. to Friday at 8 p.m. Eastern,
+with a maintenance pause from 8 to 9 p.m. Eastern Monday through Thursday.
+Venue and holiday schedules can differ. See the
+`SEC order on expanded consolidated quote and trade reporting hours
+<https://www.sec.gov/files/rules/sro/nms/2026/34-105780.pdf>`__.
+
+In Alex Golec's `launch-night Schwab API tests
+<https://github.com/alexgolec/schwab-py/pull/338>`__, calling
+``get_quotes(['SPY'])`` returned a fresh bid and ask in the
+``extended`` section. The ``quote`` section retained pre-session timestamps,
+and ``regular`` lacked a fresh timestamp. On the sample, ``extended.totalVolume``
+stayed zero even while trades were visible.
+
+For overnight prices, read the symbol's ``extended`` section and check
+``extended.quoteTime`` (Unix milliseconds) against your application's freshness
+limit. A missing section or old timestamp means you have no fresh quote for
+that symbol. Zero reported volume alone says little about trading activity.
+The upstream checks covered launch night, so availability can vary by symbol
+and the weekday maintenance pause was outside the sample.
+
+See :ref:`overnight streaming coverage <overnight_equity_streaming>` and
+:ref:`overnight order entry <overnight_order_sessions>`.
 
 .. _option_chain:
 
@@ -788,6 +823,12 @@ Market Movers
 ------------
 Market Hours
 ------------
+
+In the launch-night equity samples, ``get_market_hours()`` returned no
+overnight session segments. Its ``isOpen`` was false on Sunday evening during
+overnight trading and true early Monday before the first session in its
+returned schedule. Treat that flag as a date-level indicator for the returned
+schedule. For overnight quote availability, see :ref:`overnight_equity_data`.
 
 .. automethod:: schwab.client.Client.get_market_hours
 .. autoclass:: schwab.client.Client.MarketHours

@@ -71,7 +71,7 @@ your issues `on the issue tracker <https://github.com/neusse/Schwab-py-NG/issues
   c = easy_client(
           api_key='APIKEY',
           app_secret='APP_SECRET',
-          callback_url='https://127.0.0.1',
+          callback_url='https://127.0.0.1:8182',
           token_path='/tmp/token.json')
 
   resp = c.get_price_history_every_day('AAPL')

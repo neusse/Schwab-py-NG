@@ -481,10 +481,10 @@ class OrderBuilder(EnumEnforcer):
     # RequestedDestination
     def set_requested_destination(self, requested_destination):
         '''
-        Ask for the order to be routed to a specific venue. See
-        :class:`~schwab.orders.common.Destination` for the values Schwab
-        accepts. Omit it and Schwab routes the order itself, which is what
-        almost everyone wants.
+        Serialize Schwab's schema field ``requestedDestination``. The
+        :class:`~schwab.orders.common.Destination` enum lists schema values.
+        Live Trader API previews rejected every tested venue on December 6,
+        2026. Leave the field unset to use Schwab's default routing.
         '''
         requested_destination = self.convert_enum(
             requested_destination, common.Destination)
@@ -505,13 +505,10 @@ class OrderBuilder(EnumEnforcer):
         Set the destination link name, which Schwab's schema types as a free
         string rather than an enumeration.
 
-        **This is probably not the method you want.** To route an order to a
-        particular venue, use
-        :meth:`~schwab.orders.generic.OrderBuilder.set_requested_destination`.
-        This field takes the string Schwab's schema says it takes. It is not
-        the venue selector, and :class:`~schwab.orders.common.Destination`
-        does not apply to it --- those values belong to
-        ``requestedDestination``.
+        A live preview accepted an arbitrary string without echoing it.
+        The schema's venue selector is ``requestedDestination``, and live
+        previews rejected every tested venue. Leave both fields unset for
+        Schwab's default routing.
         '''
         self._destinationLinkName = destination_link_name
         return self
