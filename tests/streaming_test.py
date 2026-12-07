@@ -615,6 +615,105 @@ class StreamClientTest(IsolatedAsyncioTestCase):
 
     @no_duplicates
     @patch('schwab.streaming.ws_client.connect', new_callable=AsyncMock)
+    async def test_pending_frame_limit_closes_socket_with_overflow_error(
+            self, ws_connect):
+        self.client = StreamClient(self.http_client, max_pending_messages=1)
+        socket = await self.login_and_get_socket(ws_connect)
+        frame = self.streaming_entry('LEVELONE_EQUITIES', 'SUBS',
+                                     [{'key': 'SPY', '3': 100.0}])
+        socket.recv.side_effect = [
+            json.dumps(frame), json.dumps(frame),
+            json.dumps(self.success_response(1, 'LEVELONE_EQUITIES', 'SUBS'))]
+
+        with self.assertRaises(schwab.streaming.StreamBufferOverflowError):
+            await self.client.level_one_equity_subs(['SPY'])
+
+        socket.close.assert_awaited_once()
+
+        replacement = AsyncMock()
+        ws_connect.return_value = replacement
+        replacement.recv.side_effect = [
+            json.dumps(self.success_response(2, 'ADMIN', 'LOGIN')),
+            json.dumps(frame),
+            json.dumps(self.success_response(3, 'LEVELONE_EQUITIES', 'SUBS'))]
+        await self.client.login()
+        await self.client.level_one_equity_subs(['SPY'])
+        replacement.close.assert_not_awaited()
+
+    @no_duplicates
+    @patch('schwab.streaming.ws_client.connect', new_callable=AsyncMock)
+    async def test_pending_byte_limit_closes_socket_below_frame_limit(
+            self, ws_connect):
+        self.client = StreamClient(self.http_client, max_pending_messages=10,
+                                   max_pending_message_bytes=4096)
+        socket = await self.login_and_get_socket(ws_connect)
+        frame = self.streaming_entry('LEVELONE_EQUITIES', 'SUBS',
+                                     [{'key': 'SPY', '3': 'x' * 4096}])
+        socket.recv.side_effect = [
+            json.dumps(frame),
+            json.dumps(self.success_response(1, 'LEVELONE_EQUITIES', 'SUBS'))]
+
+        with self.assertRaisesRegex(schwab.streaming.StreamBufferOverflowError,
+                                    '4096 bytes'):
+            await self.client.level_one_equity_subs(['SPY'])
+
+        socket.close.assert_awaited_once()
+
+    @no_duplicates
+    @patch('schwab.streaming.ws_client.connect', new_callable=AsyncMock)
+    async def test_acknowledgement_can_pass_full_buffer_and_drain_frees_budget(
+            self, ws_connect):
+        self.client = StreamClient(self.http_client, max_pending_messages=1,
+                                   max_pending_message_bytes=4096)
+        socket = await self.login_and_get_socket(ws_connect)
+        seen = []
+        self.client.add_level_one_equity_handler(
+                lambda message: seen.append(message['content'][0]['key']))
+
+        for request_id, symbol in enumerate(('SPY', 'QQQ'), start=1):
+            frame = self.streaming_entry('LEVELONE_EQUITIES', 'SUBS', [
+                {'key': symbol, '3': 'x' * 2200}])
+            socket.recv.side_effect = [
+                json.dumps(frame),
+                json.dumps(self.success_response(
+                    request_id, 'LEVELONE_EQUITIES', 'SUBS'))]
+            await self.client.level_one_equity_subs([symbol])
+            await self.client.handle_message()
+
+        self.assertEqual(['SPY', 'QQQ'], seen)
+        socket.close.assert_not_awaited()
+
+    @no_duplicates
+    @patch('schwab.streaming.ws_client.connect', new_callable=AsyncMock)
+    async def test_pending_byte_limit_applies_across_acknowledgements(
+            self, ws_connect):
+        self.client = StreamClient(self.http_client, max_pending_messages=10,
+                                   max_pending_message_bytes=4096)
+        socket = await self.login_and_get_socket(ws_connect)
+        frame = json.dumps(self.streaming_entry(
+                'LEVELONE_EQUITIES', 'SUBS', [{'key': 'SPY', '3': 'x' * 2200}]))
+        socket.recv.side_effect = [
+            frame, json.dumps(self.success_response(
+                1, 'LEVELONE_EQUITIES', 'SUBS')),
+            frame, json.dumps(self.success_response(
+                2, 'LEVELONE_EQUITIES', 'SUBS'))]
+
+        await self.client.level_one_equity_subs(['SPY'])
+        with self.assertRaisesRegex(schwab.streaming.StreamBufferOverflowError,
+                                    '4096 bytes'):
+            await self.client.level_one_equity_subs(['SPY'])
+        socket.close.assert_awaited_once()
+
+    @no_duplicates
+    def test_pending_limits_require_positive_integers(self):
+        for argument in ('max_pending_messages', 'max_pending_message_bytes'):
+            for invalid in (0, -1, True, 1.5, None):
+                with self.subTest(argument=argument, invalid=invalid):
+                    with self.assertRaisesRegex(ValueError, argument):
+                        StreamClient(self.http_client, **{argument: invalid})
+
+    @no_duplicates
+    @patch('schwab.streaming.ws_client.connect', new_callable=AsyncMock)
     async def test_response_timeout(self, ws_connect):
         socket = await self.login_and_get_socket(ws_connect)
         self.client._response_timeout = 0.05
@@ -8077,7 +8176,7 @@ class StreamClientTest(IsolatedAsyncioTestCase):
              'requestid': '1',
              'content': {'code': 22, 'msg': 'second was rejected'}},
         ]}
-        self.client._overflow_items.appendleft(frame)
+        self.client._queue_pending_frame(frame)
 
         self.assertIs(schwab.streaming.ROUTED,
                       await self.client._read_and_route())
@@ -8180,11 +8279,11 @@ class StreamClientTest(IsolatedAsyncioTestCase):
         # not, which is the asymmetry this change exists to remove.
         await self.login_and_get_socket(ws_connect)
 
-        self.client._overflow_items.appendleft(
+        self.client._queue_pending_frame(
                 {'response': [{'service': 'ACCT_ACTIVITY', 'command': 'SUBS',
                                'requestid': '77',
                                'content': {'code': 21, 'msg': 'dead session'}}]})
-        self.client._overflow_items.appendleft(
+        self.client._queue_pending_frame(
                 self.streaming_entry('LEVELONE_EQUITIES', 'SUBS'))
 
         await self.client.close()
@@ -8205,7 +8304,7 @@ class StreamClientTest(IsolatedAsyncioTestCase):
         handled = []
         self.client.add_level_one_equity_handler(handled.append)
 
-        self.client._overflow_items.appendleft(
+        self.client._queue_pending_frame(
                 {'response': [{'service': 'ACCT_ACTIVITY', 'command': 'SUBS',
                                'requestid': '77',
                                'content': {'code': 21, 'msg': 'dead session'}}]})
@@ -8666,7 +8765,7 @@ class StreamClientTest(IsolatedAsyncioTestCase):
         async def close_and_race():
             # Stands in for a reader which got a frame off the old socket
             # while this login was suspended mid-swap.
-            self.client._overflow_items.appendleft(stale)
+            self.client._queue_pending_frame(stale)
 
         first.close = close_and_race
         ws_connect.return_value = AsyncMock()

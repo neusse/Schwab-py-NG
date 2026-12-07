@@ -7,6 +7,7 @@ import copy
 import httpx2
 import inspect
 import json
+import sys
 
 import websockets.asyncio.client as ws_client
 
@@ -610,10 +611,46 @@ class StreamConnectionReplacedError(SchwabError):
     '''
 
 
+class StreamBufferOverflowError(SchwabError):
+    '''The stream closed because its pending frame buffer exceeded a limit.'''
+
+
 # Returned by _read_and_route for a frame it delivered to a waiting request.
 # A plain None cannot serve: a top-level JSON null is a frame a server can
 # send, and treating it as "already routed" dropped it silently.
 ROUTED = object()
+
+
+def _decoded_size(frame, budget):
+    """Estimate a decoded frame's size, stopping once it exceeds the budget."""
+    pending = [frame]
+    seen = set()
+    size = 0
+    while pending:
+        value = pending.pop()
+        identity = id(value)
+        if identity in seen:
+            continue
+        seen.add(identity)
+
+        kind = type(value)
+        if (kind is dict or kind is list or kind is tuple or kind is str
+                or kind is bytes or kind is int or kind is float
+                or kind is bool or value is None):
+            size += sys.getsizeof(value)
+        else:
+            # A custom decoder can return opaque objects. Use their base
+            # shallow size without running user-defined code under our locks.
+            size += object.__sizeof__(value)
+
+        if size > budget:
+            break
+        if kind is dict:
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif kind is list or kind is tuple:
+            pending.extend(value)
+    return size
 
 
 def _is_mapping(obj):
@@ -677,6 +714,10 @@ class StreamClient(EnumEnforcer):
                              request before raising
                              :class:`ResponseTimeoutError`. ``None`` waits
                              indefinitely.
+    :param max_pending_messages: positive limit on frames buffered while a
+                                 request waits for its answer. Defaults to 1,000.
+    :param max_pending_message_bytes: positive limit on the estimated decoded
+                                      size of those frames. Defaults to 32 MiB.
     '''
 
     #: Seconds to wait for the streaming server to respond to a request before
@@ -687,12 +728,21 @@ class StreamClient(EnumEnforcer):
 
     def __init__(self, client, *,
                  enforce_enums=True, ssl_context=None,
-                 response_timeout=DEFAULT_RESPONSE_TIMEOUT):
+                 response_timeout=DEFAULT_RESPONSE_TIMEOUT,
+                 max_pending_messages=1000,
+                 max_pending_message_bytes=32 * 1024 * 1024):
         super().__init__(enforce_enums)
 
+        limits = (('max_pending_messages', max_pending_messages),
+                  ('max_pending_message_bytes', max_pending_message_bytes))
+        for name, limit in limits:
+            if type(limit) is not int or limit < 1:
+                raise ValueError(f'{name} must be a positive integer')
         self._ssl_context = ssl_context
         self._client = client
         self._response_timeout = response_timeout
+        self._max_pending_messages = max_pending_messages
+        self._max_pending_message_bytes = max_pending_message_bytes
 
         # Set by the login() function
         self._account = None
@@ -723,6 +773,7 @@ class StreamClient(EnumEnforcer):
         # from the stream but not handled yet. Messages should be read from this
         # list before they are read from the stream.
         self._overflow_items = deque()
+        self._pending_message_bytes = 0
 
         # Rejections found riding along in a frame which answered an
         # outstanding request, waiting to be reported. They are found while the
@@ -902,7 +953,8 @@ class StreamClient(EnumEnforcer):
                 'Socket not open. Did you forget to call login()?')
 
         if len(self._overflow_items) > 0:
-            ret = self._overflow_items.pop()
+            ret, size = self._overflow_items.pop()
+            self._pending_message_bytes -= size
 
             self.logger.debug(
                 'Receive %s: Returning message from overflow: %s',
@@ -911,6 +963,25 @@ class StreamClient(EnumEnforcer):
             return ret
 
         return await self._receive_from_socket()
+
+    def _queue_pending_frame(self, frame):
+        if len(self._overflow_items) >= self._max_pending_messages:
+            raise StreamBufferOverflowError(
+                    f'pending stream buffer exceeded the limit of '
+                    f'{self._max_pending_messages} frames')
+        remaining = (self._max_pending_message_bytes
+                     - self._pending_message_bytes)
+        size = _decoded_size(frame, remaining)
+        if size > remaining:
+            raise StreamBufferOverflowError(
+                    f'pending stream buffer exceeded the limit of '
+                    f'{self._max_pending_message_bytes} bytes')
+        self._overflow_items.appendleft((frame, size))
+        self._pending_message_bytes += size
+
+    def _clear_pending_frames(self):
+        self._overflow_items.clear()
+        self._pending_message_bytes = 0
 
     async def _init_from_preferences(self, prefs, websocket_connect_args):
         # Record streamer subscription keys
@@ -967,7 +1038,7 @@ class StreamClient(EnumEnforcer):
         # ConnectionClosed may call login() again without closing first, and
         # the guarantee has to hold whichever teardown they used.
         self._pending_reports.clear()
-        self._overflow_items.clear()
+        self._clear_pending_frames()
         self._absorbed = 0
         self._absorbed_kinds.clear()
         return generation
@@ -1575,7 +1646,9 @@ class StreamClient(EnumEnforcer):
                         # holding frames back would let a later one be
                         # dispatched first. appendleft here, pop from the right
                         # in _receive, so arrival order is preserved.
-                        self._overflow_items.appendleft(frame)
+                        self._require_connection_generation(
+                                connection_generation)
+                        self._queue_pending_frame(frame)
                 elif not done:
                     raise timed_out()
             finally:
@@ -1600,7 +1673,7 @@ class StreamClient(EnumEnforcer):
         unambiguous. Note it does not cover reading, so message handling
         continues while a request is in flight.
         '''
-        cancelled = False
+        skip_report_drain = False
         connection_generation = self._connection_generation
 
         try:
@@ -1626,6 +1699,17 @@ class StreamClient(EnumEnforcer):
                         future.cancel()
                     elif not future.cancelled():
                         future.exception()
+        except StreamBufferOverflowError:
+            # Neither lock is held here. Close the overflowing connection
+            # only, even if another login has since replaced it.
+            skip_report_drain = True
+            if connection_generation == self._connection_generation:
+                try:
+                    await self.close()
+                except Exception:
+                    self.logger.exception(
+                            'Failed to close the overflowing stream')
+            raise
         except UnparsableMessage as exc:
             # The other reader. _await_response releases the read lock in its
             # own finally and the request lock is released by the `async with`
@@ -1639,7 +1723,7 @@ class StreamClient(EnumEnforcer):
                 # -- blocking a close() or a TaskGroup shutdown for a user
                 # handler's full duration, which is exactly what the flag
                 # exists to prevent.
-                cancelled = True
+                skip_report_drain = True
                 raise
             raise
         except asyncio.CancelledError:
@@ -1650,7 +1734,7 @@ class StreamClient(EnumEnforcer):
             # reports stay queued for handle_message, and are discarded by
             # close() or a fresh login() like anything else from a session
             # being torn down.
-            cancelled = True
+            skip_report_drain = True
             raise
         finally:
             # Outside the `async with`, so neither lock is held and the
@@ -1666,7 +1750,7 @@ class StreamClient(EnumEnforcer):
             # followed by tearing the client down rather than reading it again
             # -- so draining only on success dropped the batched rejection
             # exactly when it was least likely to be reported another way.
-            if not cancelled:
+            if not skip_report_drain:
                 try:
                     await self._drain_pending_reports()
                 except asyncio.CancelledError:
@@ -2458,7 +2542,7 @@ class StreamClient(EnumEnforcer):
         # framing leaking across sessions while the batched one did not, which
         # is the asymmetry this whole change exists to remove.
         self._pending_reports.clear()
-        self._overflow_items.clear()
+        self._clear_pending_frames()
         self._absorbed = 0
         self._absorbed_kinds.clear()
 
